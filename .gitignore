@@ -20,6 +20,9 @@ deploy-oci.ps1
 deploy-oci.sh
 deploy.bat
 oci.bat
+loop-provision.*
+ingress_rules.json
+shape_config*.json
 *.tar.gz
 
 # === Logs ===
