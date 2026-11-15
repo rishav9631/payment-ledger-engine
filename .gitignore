@@ -20,7 +20,12 @@ deploy-oci.ps1
 deploy-oci.sh
 deploy.bat
 oci.bat
+arm-provisioner.service
+cloud_oci_config
+cloud_loop_provision.*
 loop-provision.*
+loop_provision.*
+start-loop.bat
 ingress_rules.json
 shape_config*.json
 *.tar.gz
