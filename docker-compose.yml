@@ -62,6 +62,7 @@ services:
   kafka-ui:
     image: ghcr.io/kafbat/kafka-ui:latest
     container_name: ledger-kafka-ui
+    restart: unless-stopped
     ports:
       - "8089:8080"
     environment:
@@ -73,7 +74,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 512M
 
   prometheus:
     image: prom/prometheus:v2.54.1
