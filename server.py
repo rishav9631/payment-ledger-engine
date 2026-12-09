@@ -586,7 +586,7 @@ def get_docker_host_ip():
                 return parts[0]
     except Exception:
         pass
-    return "192.168.65.254"
+    return "192.168.65.254" if os.name == "nt" else "host.docker.internal"
 
 
 def reconfigure_nginx(active_nodes):

@@ -15,6 +15,52 @@
 
 ---
 
+## 🌐 Live Deployment (Oracle Cloud Always Free ARM64 — `ap-mumbai-1`)
+
+Running 24/7 on a **2 OCPU / 12 GB RAM `VM.Standard.A1.Flex`** instance (`140.245.10.47`) with a continuous 1-minute keepalive heartbeat daemon:
+
+| Service | Live URL | Notes |
+| :--- | :--- | :--- |
+| **Interactive Workbench & Load Tester** | [http://140.245.10.47:5000](http://140.245.10.47:5000) | Dynamic 1–5 node cluster scaling, live charts & sandbox |
+| **Payment Ingress API (NGINX Gateway)** | [http://140.245.10.47:8088/health](http://140.245.10.47:8088/health) | `POST http://140.245.10.47:8088/api/v1/transfers` |
+| **Grafana Dashboards** | [http://140.245.10.47:3005](http://140.245.10.47:3005) | `admin` / `admin` (Ledger, SLA/SLO, SOS War-Room, Anomaly) |
+| **Kafbat Kafka UI** | [http://140.245.10.47:8089](http://140.245.10.47:8089) | Live KRaft topics, 6 partitions, consumer lag |
+| **Prometheus Metrics Engine** | [http://140.245.10.47:9090](http://140.245.10.47:9090) | Scraping cluster controller `:8080/actuator/prometheus` |
+
+---
+
+## 📝 Engineering Write-Up: Problem, Iterative Design & Cloud Provisioning
+
+### 1. Problem Statement
+Financial ledgers fail under burst concurrency in four predictable ways: **double-spends** from concurrent retries, **deadlocks** when two opposing transfers lock the same pair of accounts in reverse order, **database connection pool exhaustion** when synchronous HTTP handlers wait on row locks, and **silent transaction loss** or **stale settlement** when queues back up past the client's timeout window.
+
+### 2. Iterative Engineering Approach
+1. **Iteration 1 — ACID Double-Entry Core & Deadlock-Free Distributed Locks (`TransferService.java`, `RedissonConfig.java`)**
+   - Modeled every transfer as immutable `DEBIT` + `CREDIT` ledger entries inside an ACID PostgreSQL transaction with pessimistic row locking (`SELECT ... FOR UPDATE`).
+   - Eliminated distributed deadlocks across cluster instances using **Redisson (`RLock`)** backed by Redis (`account-lock:<id>`), always acquiring source and target account locks in **lexicographically sorted order** (`5s` wait, `30s` lease).
+2. **Iteration 2 — Redis Idempotency & Transactional Outbox (`IdempotencyFilter.java`, `OutboxPublisher.java`)**
+   - Added a `OncePerRequestFilter` enforcing `Idempotency-Key` via **Redis `SETNX`** (`setIfAbsent` with 24h TTL) to deduplicate retries and immediately return the cached response (`HTTP 200`, `isReplay: true`) without re-executing balances.
+   - Persisted `outbox_events` atomically alongside ledger entries and published them asynchronously to Kafka via `OutboxPublisher`.
+3. **Iteration 3 — Queue-First Shock Absorber (NGINX + Kafka KRaft)**
+   - Placed **NGINX** (`5,000 r/s` rate zone, `10,000` burst, `X-Request-Timestamp` injection) in front of the cluster and switched ingress to synchronous **`acks=all`** Kafka persistence into a 6-partition `payment-requests` topic (`HTTP 202` in `< 5 ms`, or fail-fast `503` if Kafka is down).
+   - Configured 6 parallel settlement consumers (`enable.auto.commit=false`), a Dead Letter Queue (`payment-requests-dlq`), and a **3-checkpoint 60-second expiration pipeline** (`408` gateway reject, worker expiry gate, `120s` Kafka topic retention).
+4. **Iteration 4 — Dynamic Cluster Scaling & Observability**
+   - Built an interactive Python cluster controller ([server.py](server.py)) and dashboard ([dashboard.html](dashboard.html)) to scale between 1 and 5 upstream nodes (`:8081–:8085`) with zero-downtime `nginx -s reload`, feeding Prometheus histograms and pre-provisioned Grafana SLA/Anomaly dashboards.
+
+### 3. Capturing Always-Free Oracle Cloud ARM64 via Micro VM Daemon
+- **The Challenge**: Oracle Cloud's `ap-mumbai-1` region has only a single Availability Domain (`AD-1`), where Always Free ARM64 (`VM.Standard.A1.Flex`) capacity is heavily contested (`500 Out of host capacity`), rapid retries trigger `429 TooManyRequests`, and local provisioning scripts pause whenever a laptop sleeps.
+- **The Solution**: We first provisioned an Always Free AMD Micro VM (`VM.Standard.E2.1.Micro`, `1 GB RAM + 1 GB swap`) as a 24/7 cloud bastion running a `systemd` Python OCI SDK daemon (`arm-provisioner.service`). The daemon alternated `2 OCPU / 12 GB` and `1 OCPU / 6 GB` launch probes with a strict **60-second cooldown** (zero `429` penalties) until it automatically captured a full **2 OCPU / 12 GB ARM64** instance during an off-peak window, transferred the bundle, configured `iptables` + Docker Compose, and enabled a 1-minute keepalive cron ([scripts/keepalive-traffic.sh](scripts/keepalive-traffic.sh)) to prevent Oracle's 7-day idle VM reclamation.
+
+### 4. Live Benchmark Metrics (Oracle Cloud ARM64 Cluster)
+Measured directly against the live 3-node cluster behind NGINX (`http://140.245.10.47:8088/api/v1/transfers`):
+
+| Benchmark Run | Throughput | Total Requests | Idempotent Replays (Redis) | Failures / 429s | **p95 Latency** | **p99 Latency** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Controlled Burst (10% Replay Ratio)** | `50 req/s` | `500` | `50` (`10.0%`) | `0` / `0` | **`4.5 ms`** | **`6.9 ms`** |
+| **Sustained Load Window** | `50 req/s` | `4,732` | `501` (`10.6%`) | `0` / `0` | **`4.8 ms`** | **`5.9 ms`** |
+
+---
+
 ## 📸 System in Action
 
 ### 1. Dynamic Cluster Scaling & Round-Robin Load Balancing
